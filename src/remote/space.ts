@@ -1,15 +1,11 @@
-import { toBase64 } from "@atcute/multibase";
 import { type AtpClient, type RepoOp, type SpaceRef, XrpcError } from "../atproto/client";
-import { FILE_COLLECTION, VAULT_SPACE_TYPE } from "../atproto/scopes";
-import { fromBase64 } from "../codec/aead";
 import { tidTime } from "../util/tid";
+import { BLOB_MIME, blobTypes, toPayload, toRecord } from "./record";
 import type { BlobRef, Payload, Remote, RemoteChanges, RemoteListing, RemoteOp } from "./remote";
 
-const BLOB_MIME = "application/octet-stream";
 const PAGE = 1000;
 const FALLBACK_BLOB_LIMIT = 5 * 1024 * 1024;
 const NO_REV = "";
-const DAMAGED_FILE = "A file in your remote vault is damaged.";
 
 export class SpacesUnsupportedError extends Error {
   constructor() {
@@ -20,6 +16,8 @@ export class SpacesUnsupportedError extends Error {
 
 export class SpaceRemote implements Remote {
   private limit: Promise<number> | null = null;
+  /** What the store says each blob is, from its uploads and from the records read. */
+  private readonly types = new Map<string, string>();
 
   constructor(
     private readonly client: AtpClient,
@@ -28,18 +26,24 @@ export class SpaceRemote implements Remote {
 
   put(rkey: string, payload: Payload): Promise<void> {
     return supported(async () => {
+      // A file that was only renamed keeps its blob, and since a restart nobody has read its record.
+      if (payload.blobs.some(({ cid }) => !this.types.has(cid))) await this.readTypes(rkey);
       await this.client.putRecord({
         space: this.space,
-        collection: FILE_COLLECTION,
+        collection: this.client.types.file,
         rkey,
-        record: toRecord(payload),
+        record: toRecord(this.client.types.file, payload, this.types),
       });
     });
   }
 
   delete(rkey: string): Promise<void> {
     return supported(async () => {
-      await this.client.deleteRecord({ space: this.space, collection: FILE_COLLECTION, rkey });
+      await this.client.deleteRecord({
+        space: this.space,
+        collection: this.client.types.file,
+        rkey,
+      });
     });
   }
 
@@ -58,7 +62,7 @@ export class SpaceRemote implements Remote {
           });
           seen += page.ops.length;
           for (const op of page.ops) {
-            if (op.collection !== FILE_COLLECTION) continue;
+            if (op.collection !== this.client.types.file) continue;
             latest.delete(op.rkey);
             latest.set(op.rkey, op);
           }
@@ -86,12 +90,12 @@ export class SpaceRemote implements Remote {
       do {
         const page = await this.client.listRecords({
           space: this.space,
-          collection: FILE_COLLECTION,
+          collection: this.client.types.file,
           limit: PAGE,
           cursor,
         });
         for (const record of page.records)
-          records.push({ rkey: record.rkey, payload: toPayload(record.value) });
+          records.push({ rkey: record.rkey, payload: this.payloadOf(record.value) });
         cursor = page.cursor;
       } while (cursor);
       return { rev, records };
@@ -113,12 +117,27 @@ export class SpaceRemote implements Remote {
   putBlob(data: Uint8Array): Promise<BlobRef> {
     return supported(async () => {
       const blob = await this.client.uploadBlob(data, BLOB_MIME);
+      this.types.set(blob.ref.$link, blob.mimeType);
       return { cid: blob.ref.$link, size: blob.size };
     });
   }
 
   getBlob(ref: BlobRef): Promise<Uint8Array> {
     return supported(() => this.client.getBlob(this.space, ref.cid));
+  }
+
+  private payloadOf(value: Record<string, unknown>): Payload {
+    for (const [cid, type] of blobTypes(value)) this.types.set(cid, type);
+    return toPayload(value);
+  }
+
+  private async readTypes(rkey: string): Promise<void> {
+    const found = await this.client.getRecord({
+      space: this.space,
+      collection: this.client.types.file,
+      rkey,
+    });
+    if (found) for (const [cid, type] of blobTypes(found.value)) this.types.set(cid, type);
   }
 
   private async latestRev(): Promise<string> {
@@ -137,12 +156,12 @@ export class SpaceRemote implements Remote {
       (
         await this.client.getRecord({
           space: this.space,
-          collection: FILE_COLLECTION,
+          collection: this.client.types.file,
           rkey: op.rkey,
         })
       )?.value;
     if (!value) return { type: "delete", rkey: op.rkey };
-    return { type: "put", rkey: op.rkey, payload: toPayload(value) };
+    return { type: "put", rkey: op.rkey, payload: this.payloadOf(value) };
   }
 }
 
@@ -151,7 +170,7 @@ export function listVaultSpaces(client: AtpClient): Promise<SpaceRef[]> {
     const spaces: SpaceRef[] = [];
     let cursor: string | undefined;
     do {
-      const page = await client.listSpaces({ spaceType: VAULT_SPACE_TYPE, limit: 100, cursor });
+      const page = await client.listSpaces({ spaceType: client.types.space, limit: 100, cursor });
       spaces.push(...page.spaces.map((s) => s.space));
       cursor = page.cursor;
     } while (cursor);
@@ -170,8 +189,26 @@ export function lastWritten(client: AtpClient, space: SpaceRef): Promise<Date | 
   });
 }
 
-export function createVaultSpace(client: AtpClient): Promise<SpaceRef> {
-  return supported(() => client.createSpace({ spaceType: VAULT_SPACE_TYPE, skey: newVaultId() }));
+/** `name` is null for an encrypted vault, whose name the store isn't told. */
+export function createVaultSpace(client: AtpClient, name: string | null): Promise<SpaceRef> {
+  const plain = name === null ? "" : spaceName(name);
+  return supported(async () => {
+    const taken = new Set((await listVaultSpaces(client)).map(vaultIdOf));
+    let skey = plain || newVaultId();
+    for (let n = 2; taken.has(skey); n++) skey = `${plain}-${n}`;
+    return client.createSpace({ spaceType: client.types.space, skey });
+  });
+}
+
+/** "Research notes" as `research-notes`, a name that a person can type and an address can hold. */
+export function spaceName(name: string): string {
+  return name
+    .normalize("NFKD")
+    .replaceAll(/\p{M}/gu, "")
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9]+/g, "-")
+    .slice(0, 48)
+    .replaceAll(/^-+|-+$/g, "");
 }
 
 export function vaultIdOf(space: SpaceRef): string {
@@ -180,34 +217,6 @@ export function vaultIdOf(space: SpaceRef): string {
 
 export function spaceOwner(space: SpaceRef): string {
   return space.split("/")[1] ?? "";
-}
-
-function toRecord(payload: Payload): Record<string, unknown> {
-  return {
-    $type: FILE_COLLECTION,
-    data: { $bytes: toBase64(payload.bytes) },
-    blobs: payload.blobs.map((b) => ({
-      $type: "blob",
-      ref: { $link: b.cid },
-      mimeType: BLOB_MIME,
-      size: b.size,
-    })),
-  };
-}
-
-function toPayload(value: Record<string, unknown>): Payload {
-  const data = (value.data as { $bytes?: unknown } | undefined)?.$bytes;
-  if (typeof data !== "string") throw new Error(DAMAGED_FILE, { cause: "file record has no data" });
-  const blobs = Array.isArray(value.blobs) ? value.blobs : [];
-  return {
-    bytes: fromBase64(data),
-    blobs: blobs.map((b: { ref?: { $link?: unknown }; size?: unknown }) => {
-      if (typeof b.ref?.$link !== "string" || typeof b.size !== "number") {
-        throw new Error(DAMAGED_FILE, { cause: "file record has a malformed blob ref" });
-      }
-      return { cid: b.ref.$link, size: b.size };
-    }),
-  };
 }
 
 export async function supported<T>(call: () => Promise<T>): Promise<T> {

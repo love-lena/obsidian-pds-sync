@@ -1,50 +1,60 @@
-# PDS Sync
+# PDS Sync (own server)
 
-Sync your Obsidian vault across devices through your [Atmosphere](https://atproto.com) account, end-to-end encrypted. Publish the notes you choose to the Atmosphere with [standard.site](https://standard.site).
+A fork of [PDS Sync](https://github.com/Moshyfawn/obsidian-pds-sync) by [moshyfawn](https://moshyfawn.dev), which syncs an Obsidian vault across devices through an [Atmosphere](https://atproto.com) account. This fork is for people who run a server of their own that isn't part of the public network. If your account is on the public network, use the original: it's in Obsidian's community plugins.
 
-- **Yours.** The vault lives privately in your Atmosphere account, with nothing in between.
-- **Encrypted.** Notes, attachments, file names and folders are encrypted on your device. Your hosting provider sees only ciphertext.
 - **Whole vault.** Notes, canvases, bases and attachments sync both ways, on desktop and mobile.
 - **No lost edits.** Edits to different parts of a note merge. Overlapping edits keep both versions as a conflicted copy.
-- **Optional publishing.** Tick one property and the note appears in your Leaflet, pckt or Sequoia publication. Comments, private links and other frontmatter stay private.
+- **Encryption if you want it.** Without it, your server can show you your notes and share them with people you choose. With it, only your devices can read the vault.
 
-```yaml
----
-title: Hello, world
-atproto_publish: true
----
-```
+## What differs from the original
 
----
-
-## Requirements
-
-- Obsidian 1.13.4 or later.
-- An Atmosphere account whose hosting provider supports personal spaces, such as an account hosted by Bluesky.
+- You sign in at a server's address, not with a handle. The server says which PDS it runs and which OAuth client signs in there.
+- A vault that isn't encrypted is kept as readable records: a note's path and its text, in record types the server names. End-to-end encryption is off unless you turn it on.
+- A vault is a space with a list of members, empty at first, so that it can be shared later.
+- Attachments are recorded with the media type the server finds them to have.
+- Publishing notes, and the upgrade from version 1, are left out.
+- It has its own plugin id, so it can be installed beside the original.
 
 ## Getting started
 
-1. **Install.** In **Settings → Community plugins**, browse for **PDS Sync**, install it and enable it.
-2. **Sign in.** In **Settings → PDS Sync**, enter your Bluesky or other Atmosphere handle and select **Sign in**. Your browser opens, then returns you to Obsidian.
-3. **Connect the vault.** Open **Remote vault**, create a new vault, set an encryption password and save the recovery key.
-4. **Add another device.** Install and sign in there, open **Remote vault**, connect the same vault and enter your encryption password once.
+1. **Build it.** `bun ci && bun run build`, then put `main.js` and `manifest.json` in `.obsidian/plugins/pds-sync-own-server/` in your vault, and turn the plugin on in **Settings → Community plugins**.
+2. **Sign in.** In the plugin's settings, enter your server's address and select **Sign in**. Your browser opens, then returns you to Obsidian.
+3. **Connect the vault.** Choose to create a new remote vault, or connect to one you already have.
 
-Sync then runs on its own: when Obsidian opens, shortly after you edit, and every few minutes. **Sync now** is in the command palette, the status bar and **Settings → PDS Sync**.
+It needs Obsidian 1.13.4 or later.
 
-> **Keep your recovery key.** Without it or your encryption password, nobody can decrypt your vault.
+> **If you turn encryption on, keep your recovery key.** Without it or your encryption password, nobody can decrypt your vault.
 
-## Publishing
+## What the server provides
 
-1. In **Settings → PDS Sync → Publishing**, turn on **Publish notes** and approve the extra access.
-2. Pick your publication. Create one in Leaflet, pckt or Sequoia first.
-3. Tick `atproto_publish` on a note, or choose **Publish to** your publication in its file menu. Untick it, or choose **Unpublish**, to take the post down.
+`GET /.well-known/obsidian-pds-sync` at the address the person types, over HTTPS:
 
-**Copy public link** in the file menu copies a post's URL.
+```json
+{
+  "name": "Our notes",
+  "pds": "https://store.example.com",
+  "client_id": "https://notes.example.com/client.json",
+  "redirect_uri": "https://notes.example.com/signed-in",
+  "vault": {
+    "space": "com.example.notes.vault",
+    "file": "com.example.notes.file",
+    "about": "com.example.notes.about"
+  }
+}
+```
+
+- `pds` supports spaces with the `com.atproto.memberspace.policy` policy, and answers `com.atproto.repo.describeRepo` for its accounts.
+- `client_id` is the OAuth client document. It allows the scopes that `src/atproto/scopes.ts` asks for.
+- `redirect_uri` is on the same address. Its page passes the answer in the URL's fragment to `obsidian://pds-sync-own-server?…`.
+- `vault` names the space type for a vault, the record type for each file, and the record type for the vault's name and settings. `src/remote/record.ts` describes a file's record.
+
+A link to `obsidian://pds-sync-own-server?server=<address>` opens the plugin with that address filled in. Nothing is saved until the person agrees to it.
 
 ## Privacy
 
-- **Network.** The plugin talks only to your hosting provider and its sign-in server, the sign-in page at `obsidian-pds-sync.2877686.xyz`, and the services that resolve your handle (Cloudflare DNS, your handle's domain, `plc.directory`). No analytics.
-- **Encryption off.** You can turn end-to-end encryption off. Your hosting provider can then read the vault, but it still isn't public.
+- **Network.** The plugin talks only to the server whose address you entered and the PDS that server names. No analytics.
+- **Encryption off.** The people who run your server can read the vault.
+- **Sign-in.** Your session is kept in Obsidian's own storage on each device, where other plugins you've turned on could read it.
 - **Config stays local.** `.obsidian/` never syncs.
 
 ## Develop
@@ -55,8 +65,8 @@ bun run dev
 bun test
 ```
 
-Run the contract tests against a local PDS with `test/pds/up.sh`, then `PDS_URL=http://localhost:2583 bun run test:contract`.
+Branch `main` follows the original. This fork's changes are on a branch of their own, on top of one of the original's commits.
 
 ## License
 
-MIT
+MIT, as the original. Copyright (c) 2026 moshyfawn.

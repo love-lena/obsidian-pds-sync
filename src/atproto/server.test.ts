@@ -7,6 +7,11 @@ const said = {
   pds: "https://store.example.com",
   client_id: `${HOME}/client.json`,
   redirect_uri: `${HOME}/signed-in`,
+  vault: {
+    space: "com.example.notes.vault",
+    file: "com.example.notes.file",
+    about: "com.example.notes.about",
+  },
 };
 const answers = (body: unknown) => async (url: string) => {
   if (url !== HOME + CONNECT_PATH) throw new Error(`404 ${url}`);
@@ -27,13 +32,14 @@ describe("a server of its own", () => {
       expect(serverAddress(typed)).toBeNull();
   });
 
-  test("says where accounts are kept and which client signs in", async () => {
+  test("says where accounts are kept, which client signs in and what it calls a vault", async () => {
     expect(await discoverServer(HOME, answers(said))).toEqual({
       address: HOME,
       name: "Our notes",
       pds: said.pds,
       clientId: said.client_id,
       redirectUri: said.redirect_uri,
+      types: said.vault,
     });
   });
 
@@ -47,6 +53,14 @@ describe("a server of its own", () => {
     expect(
       discoverServer(HOME, answers({ ...said, redirect_uri: "https://evil.example/" })),
     ).rejects.toThrow("another address");
+    // The names go into the access asked for, so nothing but a name will do.
+    for (const vault of [
+      undefined,
+      { ...said.vault, file: undefined },
+      { ...said.vault, about: said.vault.file },
+      { ...said.vault, space: "com.example.notes.vault?authority=*" },
+    ])
+      expect(discoverServer(HOME, answers({ ...said, vault }))).rejects.toThrow("doesn't sync");
   });
 
   test("is asked who an account is, and believed only about that account", async () => {

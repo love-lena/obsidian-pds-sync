@@ -22,13 +22,11 @@ import {
 } from "./engine/engine";
 import { isConflictCopy } from "./engine/merge";
 import { IndexedDbIndexStore, vaultIndexName } from "./indexStore/indexedDb";
-import { LegacyUpgrade } from "./migration/upgrade";
 import { SpaceRemote, SpacesUnsupportedError, spaceOwner, vaultIdOf } from "./remote/space";
 import { vaultKeySecretId, writeSecret } from "./secrets";
 import { DEFAULT_SETTINGS, type PdsSyncSettings } from "./settings";
 import { confirmServer } from "./ui/connectServer";
 import { type EncryptionAction, openEncryption } from "./ui/encryption";
-import { Publishing } from "./ui/publishing";
 import { RemoteVaultModal, type VaultConnection } from "./ui/remoteVault";
 import { PdsSyncSettingTab } from "./ui/settingsTab";
 import { openSignIn, SignInLink, SignInModal, type SignInRequest } from "./ui/signIn";
@@ -39,7 +37,7 @@ import { ObsidianVault } from "./vault/obsidian";
 import { VaultEncryption } from "./vaultEncryption";
 import { errorMessage } from "./util/errors";
 
-const PROTOCOL_ACTION = "pds-sync";
+const PROTOCOL_ACTION = "pds-sync-own-server";
 const DEVICE_NAME_KEY = "pds-sync-device-name";
 const LAST_SYNCED_KEY = "pds-sync-last-synced";
 
@@ -60,7 +58,6 @@ export default class PdsSyncPlugin extends Plugin {
   declare settings: PdsSyncSettings;
   client!: AtpClient;
   private vault!: ObsidianVault;
-  publishing!: Publishing;
   hold: SyncHold | null = null;
   readonly status = initialStatus();
   private readonly statusListeners = new Set<() => void>();
@@ -98,7 +95,6 @@ export default class PdsSyncPlugin extends Plugin {
       startSync: () => this.startSync(),
       syncNow: () => void this.runSync("manual"),
     });
-    this.addChild(new LegacyUpgrade(this));
 
     this.registerObsidianProtocolHandler(PROTOCOL_ACTION, (params) =>
       typeof params.server === "string"
@@ -108,13 +104,6 @@ export default class PdsSyncPlugin extends Plugin {
 
     this.vault = new ObsidianVault(this.app, () => this.settings.syncRules);
     this.refreshEngine();
-    const allFiles = new ObsidianVault(this.app, () => ({
-      mode: "vault",
-      folders: [],
-      excludes: [],
-    }));
-    this.publishing = new Publishing(this, this.vault, allFiles);
-    this.publishing.load();
 
     await this.ensureLogin(true);
 
@@ -190,7 +179,6 @@ export default class PdsSyncPlugin extends Plugin {
     this.autoSync?.dispose();
     this.refreshConflictsSoon.cancel();
     this.reconnectNotice?.hide();
-    this.publishing?.dispose();
     void this.sync?.engine.dispose();
     this.sync?.index.close();
     this.sync = null;
@@ -201,7 +189,6 @@ export default class PdsSyncPlugin extends Plugin {
     await this.loadSettings();
     this.refreshEngine();
     this.autoSync.reschedule();
-    this.publishing.refresh();
     if (JSON.stringify(this.settings.syncRules) !== rules) await this.rulesChanged();
     this.settingTab?.update();
   }
@@ -292,7 +279,7 @@ export default class PdsSyncPlugin extends Plugin {
   openRemoteVault(): void {
     if (this.hold) return this.hold.run();
     if (!this.client.isLoggedIn) {
-      new Notice("Sign in first, in Settings → PDS Sync.");
+      new Notice("Sign in first, in the plugin's settings.");
       return;
     }
     new RemoteVaultModal(this.app, this).open();
@@ -405,7 +392,7 @@ export default class PdsSyncPlugin extends Plugin {
     }
     if (this.client.isLoggedIn) return true;
     if (!silent && this.client.state === "signedOut") {
-      new Notice("Sign in first, in Settings → PDS Sync.");
+      new Notice("Sign in first, in the plugin's settings.");
     }
     return false;
   }
@@ -418,12 +405,12 @@ export default class PdsSyncPlugin extends Plugin {
   async connect(): Promise<void> {
     const request = this.signInRequest();
     if (!request) {
-      new Notice("Enter your handle or server address in Settings → PDS Sync first.");
+      new Notice("Enter your server's address in the plugin's settings first.");
       return;
     }
     let url: string;
     try {
-      url = (await this.authorize(request.identifier, request.scope)).toString();
+      url = (await this.authorize(request.identifier)).toString();
     } catch (err) {
       new Notice(`Sign-in failed: ${errorMessage(err)}`);
       return;
@@ -432,20 +419,9 @@ export default class PdsSyncPlugin extends Plugin {
     else openSignIn(window, url);
   }
 
-  signInRequest(
-    publishing = this.settings.publishing,
-    extraScopes: string[] = [],
-    identifier = this.settings.identifier,
-  ): SignInRequest | null {
+  signInRequest(): SignInRequest | null {
     const server = serverAddress(this.settings.serverAddress);
-    const id =
-      server ||
-      identifier.trim().replace(/^@/, "") ||
-      this.client.handle ||
-      this.client.did ||
-      this.settings.oauthDid;
-    if (!id) return null;
-    return { identifier: id, scope: [scopeFor({ publishing }), ...extraScopes].join(" ") };
+    return server ? { identifier: server } : null;
   }
 
   signInLink(request: () => SignInRequest | null): SignInLink {
@@ -453,14 +429,14 @@ export default class PdsSyncPlugin extends Plugin {
   }
 
   /** The page to sign in on. A server of its own says each time how it wants that done. */
-  async authorize(identifier: string, scope: string): Promise<URL> {
-    const server = /^https?:/.test(identifier) ? await discoverServer(identifier, fetchJson) : null;
+  async authorize(identifier: string): Promise<URL> {
+    const server = await discoverServer(identifier, fetchJson);
     if (JSON.stringify(server) !== JSON.stringify(this.settings.server)) {
       this.settings.server = server;
       await this.saveSettings();
       this.client.useServer(server);
     }
-    return this.client.authorize(identifier, scope);
+    return this.client.authorize(scopeFor(server.types));
   }
 
   private offerServer(typed: string): void {
@@ -517,8 +493,8 @@ export default class PdsSyncPlugin extends Plugin {
       } else {
         new Notice(handle ? `Signed in as @${handle}.` : "Signed in.");
       }
-      this.publishing.refresh();
       this.settingTab?.update();
+      if (!this.connectedSpace) this.openRemoteVault();
       for (const listener of this.authorizedListeners) listener();
     } catch (err) {
       new Notice(`Sign-in failed: ${errorMessage(err)}`);

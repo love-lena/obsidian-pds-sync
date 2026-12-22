@@ -301,7 +301,7 @@ export class RemoteVaultFlow {
       target,
       plainOnly: false,
       name: this.app.vault.getName(),
-      mode: "encrypting",
+      mode: "plain",
     };
     if (target) {
       const el = this.steps.page(null);
@@ -347,7 +347,7 @@ export class RemoteVaultFlow {
     const el = this.steps.page(null);
     const encrypting = vault.mode === "encrypting";
     const setting = new Setting(el).setName("End-to-end encryption").addDropdown((d) => {
-      d.addOption("encrypting", "End-to-end (recommended)");
+      d.addOption("encrypting", "End-to-end");
       d.addOption("plain", "Off");
       d.setValue(vault.mode).setDisabled(vault.plainOnly);
       d.onChange((v) => {
@@ -357,11 +357,10 @@ export class RemoteVaultFlow {
     });
     if (encrypting) {
       setting.setDesc(
-        "Only your devices can read this vault, and you'll choose an encryption password and get a recovery key.",
+        "Only your devices can read this vault. Your server can't show it to you, and nobody can get it back if you lose both the password and the recovery key.",
       );
     } else {
       setting.setDesc(PLAIN_WARNING);
-      setting.descEl.addClass("mod-warning");
     }
     if (vault.plainOnly) {
       el.createDiv({
@@ -410,7 +409,7 @@ export class RemoteVaultFlow {
     button.setButtonText("Creating…");
     const { client, deviceName: createdOn } = this.host;
     const { name } = vault;
-    const space = vault.target ?? (await createVaultSpace(client));
+    const space = vault.target ?? (await createVaultSpace(client, key ? null : name));
     await writeVaultMeta(
       client,
       space,

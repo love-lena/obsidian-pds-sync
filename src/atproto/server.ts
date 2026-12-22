@@ -1,4 +1,5 @@
 import type { ResolvedActor } from "@atcute/identity-resolver";
+import { isNsid } from "@atcute/lexicons/syntax";
 
 /**
  * A server that isn't part of the public network: its accounts aren't in the public directory, and it
@@ -12,6 +13,17 @@ export interface OwnServer {
   pds: string;
   clientId: string;
   redirectUri: string;
+  types: VaultTypes;
+}
+
+/** What the server calls a vault and the records in it: names of its own, so that it can show them. */
+export interface VaultTypes {
+  /** The type of the space that holds a vault. */
+  space: string;
+  /** The collection with a record for each file. */
+  file: string;
+  /** The collection with the vault's own name and settings. */
+  about: string;
 }
 
 export const CONNECT_PATH = "/.well-known/obsidian-pds-sync";
@@ -41,12 +53,14 @@ export async function discoverServer(address: string, fetchJson: FetchJson): Pro
   const pds = origin(said?.pds);
   const clientId = link(said?.client_id);
   const redirectUri = link(said?.redirect_uri);
-  if (!pds || !clientId || !redirectUri) throw new Error(`${host} doesn't sync Obsidian vaults.`);
+  const types = vaultTypes(said?.vault);
+  if (!pds || !clientId || !redirectUri || !types)
+    throw new Error(`${host} doesn't sync Obsidian vaults.`);
   // The sign-in answer goes only to the address the person agreed to.
   if (new URL(redirectUri).origin !== address)
     throw new Error(`${host} sends sign-ins to another address.`);
   const name = typeof said.name === "string" && said.name.trim() ? said.name.trim() : host;
-  return { address, name, pds, clientId, redirectUri };
+  return { address, name, pds, clientId, redirectUri, types };
 }
 
 /** Asks the server itself who an account is: it is the only one that keeps its accounts. */
@@ -72,6 +86,13 @@ function secure(url: URL): boolean {
     url.protocol === "https:" ||
     (url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname))
   );
+}
+
+function vaultTypes(value: unknown): VaultTypes | null {
+  const { space, file, about } = (value ?? {}) as Record<string, unknown>;
+  return isNsid(space) && isNsid(file) && isNsid(about) && file !== about
+    ? { space, file, about }
+    : null;
 }
 
 function link(value: unknown): string | null {

@@ -1,6 +1,5 @@
 import { toBase64 } from "@atcute/multibase";
 import type { AtpClient, SpaceRef } from "../atproto/client";
-import { FILE_COLLECTION, VAULT_META_COLLECTION } from "../atproto/scopes";
 import { associatedData, fromBase64, importAesKey, open, seal } from "../codec/aead";
 import type { KeyWrap } from "../codec/wraps";
 import { supported, vaultIdOf } from "./space";
@@ -20,7 +19,7 @@ const RKEY = "self";
 
 export function readVaultMeta(client: AtpClient, space: SpaceRef): Promise<VaultMeta | null> {
   return supported(async () => {
-    const record = await client.getRecord({ space, collection: VAULT_META_COLLECTION, rkey: RKEY });
+    const record = await client.getRecord({ space, collection: client.types.about, rkey: RKEY });
     return record ? parseVaultMeta(record.value) : null;
   });
 }
@@ -30,22 +29,22 @@ export function writeVaultMeta(client: AtpClient, space: SpaceRef, meta: VaultMe
     const createdOn = meta.createdOn ?? (await storedCreatedOn(client, space));
     await client.putRecord({
       space,
-      collection: VAULT_META_COLLECTION,
+      collection: client.types.about,
       rkey: RKEY,
-      record: toRecord({ ...meta, createdOn }),
+      record: toRecord(client.types.about, { ...meta, createdOn }),
     });
   });
 }
 
 async function storedCreatedOn(client: AtpClient, space: SpaceRef): Promise<string | undefined> {
-  const record = await client.getRecord({ space, collection: VAULT_META_COLLECTION, rkey: RKEY });
+  const record = await client.getRecord({ space, collection: client.types.about, rkey: RKEY });
   const createdOn = record?.value.createdOn;
   return typeof createdOn === "string" && createdOn ? createdOn : undefined;
 }
 
 export function spaceHasFiles(client: AtpClient, space: SpaceRef): Promise<boolean> {
   return supported(async () => {
-    const page = await client.listRecords({ space, collection: FILE_COLLECTION, limit: 1 });
+    const page = await client.listRecords({ space, collection: client.types.file, limit: 1 });
     return page.records.length > 0;
   });
 }
@@ -70,9 +69,9 @@ function nameAad(space: SpaceRef): Uint8Array<ArrayBuffer> {
   return associatedData(vaultIdOf(space), RKEY, "name");
 }
 
-function toRecord(meta: VaultMeta): Record<string, unknown> {
+function toRecord($type: string, meta: VaultMeta): Record<string, unknown> {
   const common = {
-    $type: VAULT_META_COLLECTION,
+    $type,
     codec: meta.codec,
     wraps: meta.wraps,
     ...(meta.createdOn && { createdOn: meta.createdOn }),

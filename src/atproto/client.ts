@@ -4,16 +4,7 @@ import {
   parseRateLimitHeaders,
   retryFetchHandler,
 } from "@atcute/client";
-import {
-  CompositeDidDocumentResolver,
-  CompositeHandleResolver,
-  DohJsonHandleResolver,
-  LocalActorResolver,
-  PlcDidDocumentResolver,
-  WebDidDocumentResolver,
-  WellKnownHandleResolver,
-} from "@atcute/identity-resolver";
-import type { ActorIdentifier, Did } from "@atcute/lexicons";
+import type { Did } from "@atcute/lexicons";
 import {
   AuthorizationError,
   configureOAuth,
@@ -24,8 +15,7 @@ import {
   OAuthUserAgent,
   TokenRefreshError,
 } from "@atcute/oauth-browser-client";
-import { CLIENT_ID, REDIRECT_URI } from "./scopes";
-import { type FetchJson, type OwnServer, OwnServerResolver } from "./server";
+import { type FetchJson, type OwnServer, OwnServerResolver, type VaultTypes } from "./server";
 
 export type SpaceRef = `at:space/${string}`;
 
@@ -108,8 +98,6 @@ interface RawWrite {
   commit?: { rev: string };
 }
 
-const DOH_URL = "https://cloudflare-dns.com/dns-query";
-
 export class AtpClient {
   private agent: OAuthUserAgent | null = null;
   private server: OwnServer | null = null;
@@ -128,38 +116,21 @@ export class AtpClient {
     this.useServer(null);
   }
 
-  /** Signs in at a server of its own from here on, or on the public network with null. */
+  /** Signs in at this server from here on. There is no other: this fork asks nobody else anything. */
   useServer(server: OwnServer | null): void {
-    const { storageName } = this;
     this.server = server;
-    if (storageName === null) return;
-    if (server) {
-      configureOAuth({
-        storageName,
-        metadata: { client_id: server.clientId, redirect_uri: server.redirectUri },
-        identityResolver: new OwnServerResolver(server.pds, this.fetchJson),
-      });
-      return;
-    }
+    if (this.storageName === null || !server) return;
     configureOAuth({
-      storageName,
-      metadata: { client_id: CLIENT_ID, redirect_uri: REDIRECT_URI },
-      identityResolver: new LocalActorResolver({
-        handleResolver: new CompositeHandleResolver({
-          strategy: "race",
-          methods: {
-            dns: new DohJsonHandleResolver({ dohUrl: DOH_URL }),
-            http: new WellKnownHandleResolver(),
-          },
-        }),
-        didDocumentResolver: new CompositeDidDocumentResolver({
-          methods: {
-            plc: new PlcDidDocumentResolver(),
-            web: new WebDidDocumentResolver(),
-          },
-        }),
-      }),
+      storageName: this.storageName,
+      metadata: { client_id: server.clientId, redirect_uri: server.redirectUri },
+      identityResolver: new OwnServerResolver(server.pds, this.fetchJson),
     });
+  }
+
+  /** What the server calls a vault and the records in it. */
+  get types(): VaultTypes {
+    if (!this.server) throw new Error("Enter your server's address first.");
+    return this.server.types;
   }
 
   get did(): string | null {
@@ -231,13 +202,9 @@ export class AtpClient {
     await this.ensureHandle();
   }
 
-  async authorize(identifier: string, scope: string): Promise<URL> {
-    return createAuthorizationUrl({
-      target: this.server
-        ? { type: "pds", serviceUrl: this.server.pds }
-        : { type: "account", identifier: identifier as ActorIdentifier },
-      scope,
-    });
+  async authorize(scope: string): Promise<URL> {
+    if (!this.server) throw new Error("Enter your server's address first.");
+    return createAuthorizationUrl({ target: { type: "pds", serviceUrl: this.server.pds }, scope });
   }
 
   async finishAuthorization(params: URLSearchParams): Promise<SignInOutcome> {
@@ -391,7 +358,8 @@ export class AtpClient {
   async createSpace(opts: { spaceType: string; skey?: string }): Promise<SpaceRef> {
     const res = await this.procedure<{ space: SpaceRef }>("com.atproto.space.createSpace", {
       ...opts,
-      policy: { $type: "com.atproto.personalspace.policy" },
+      // Read by the people on its list, which starts empty: a personal space could never be shared later.
+      policy: { $type: "com.atproto.memberspace.policy", publishMembers: true },
     });
     return res.space;
   }

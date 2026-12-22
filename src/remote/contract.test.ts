@@ -145,7 +145,19 @@ remoteContract(
         return fetch(new URL(pathname, PDS_URL), { ...init, headers });
       },
     });
-    const space: SpaceRef = await createVaultSpace(client);
+    client.useServer({
+      address: PDS_URL ?? "",
+      name: "Contract test",
+      pds: PDS_URL ?? "",
+      clientId: "",
+      redirectUri: "",
+      types: {
+        space: "com.example.notes.vault",
+        file: "com.example.notes.file",
+        about: "com.example.notes.about",
+      },
+    });
+    const space: SpaceRef = await createVaultSpace(client, "Contract test");
     return {
       remote: new SpaceRemote(client, space),
       resetLog: () => xrpc("com.atproto.space.clearRecords", { space, repo: did }, accessJwt),

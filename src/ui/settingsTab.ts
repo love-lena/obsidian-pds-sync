@@ -23,7 +23,6 @@ const RULE_KEYS = new Set(["syncRules.mode"]);
 const TIMING_KEYS = new Set(["autoSync", "syncIntervalMinutes"]);
 const INTERVAL = "syncIntervalMinutes";
 const DEVICE_NAME = "deviceName";
-const HELP_URL = "https://tangled.org/moshyfawn.dev/obsidian-pds-sync";
 
 const SYNC_INTERVALS: Record<string, string> = {
   "1": "1 minute",
@@ -69,7 +68,6 @@ export class PdsSyncSettingTab extends PluginSettingTab {
       this.general(),
       ...this.selectiveSync(),
       ...this.encryption(),
-      ...this.publishing(),
       this.advanced(),
       ...[...this.plugin.settingsSections].flatMap((section) => section()),
     ];
@@ -78,7 +76,6 @@ export class PdsSyncSettingTab extends PluginSettingTab {
   hide(): void {
     this.handleChanged.cancel();
     this.signIn.stop();
-    this.plugin.publishing.settingsHidden();
     super.hide();
   }
 
@@ -152,14 +149,8 @@ export class PdsSyncSettingTab extends PluginSettingTab {
     if (client.state !== "signedOut") return [account];
     return [
       {
-        name: "Handle",
-        desc: "Your Bluesky or other Atmosphere handle.",
-        visible: () => !this.signIn.pending && !this.plugin.settings.serverAddress,
-        control: { type: "text", key: "identifier", placeholder: "alice.bsky.social" },
-      },
-      {
         name: "Server address",
-        desc: "Only for a server of its own, such as your organization's. Leave empty otherwise.",
+        desc: "The address you open in your browser.",
         visible: () => !this.signIn.pending,
         control: {
           type: "text",
@@ -381,7 +372,7 @@ export class PdsSyncSettingTab extends PluginSettingTab {
       .setDesc(
         on
           ? "On. Only your devices can read this vault."
-          : "Off. Your hosting provider can read this vault.",
+          : "Off. The people who run your server can read this vault.",
       )
       .addButton((b) => {
         b.setButtonText(on ? "Turn off" : "Turn on").onClick(() =>
@@ -390,10 +381,6 @@ export class PdsSyncSettingTab extends PluginSettingTab {
         if (on) b.setDestructive();
         else b.setCta();
       });
-  }
-
-  private publishing(): SettingDefinitionItem[] {
-    return this.plugin.publishing.settingDefinitions(() => this.update());
   }
 
   private advanced(): SettingDefinitionGroup {
@@ -416,17 +403,6 @@ export class PdsSyncSettingTab extends PluginSettingTab {
           desc: "How often to check for changes from your other devices.",
           visible: () => this.plugin.settings.autoSync,
           control: { type: "dropdown", key: INTERVAL, options: SYNC_INTERVALS },
-        },
-        {
-          name: "Help",
-          desc: "Documentation and issue tracker.",
-          render: (setting) => {
-            setting.addButton((b) =>
-              b
-                .setButtonText("Open")
-                .onClick(() => setting.settingEl.win.open(HELP_URL, "_external")),
-            );
-          },
         },
       ],
     };

@@ -4,7 +4,7 @@ import { errorMessage } from "../util/errors";
 const MIN_PASSWORD = 8;
 
 export const PLAIN_WARNING =
-  "Your hosting provider can read everything in this vault, including file names, but it isn't public.";
+  "Nobody else can read this vault unless you share it, but it isn't hidden from the people who run your server.";
 
 export interface StepAction {
   label: string;
