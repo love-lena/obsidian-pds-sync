@@ -1,9 +1,12 @@
+import type { OwnServer } from "./atproto/server";
 import type { CodecMode } from "./remote/vaultMeta";
 import type { SyncRules } from "./vault/rules";
 
 export interface PdsSyncSettings {
   oauthDid: string;
   identifier: string;
+  serverAddress: string;
+  server: OwnServer | null;
   installId: string;
   vaultSpace: string;
   vaultCodec: CodecMode | "";
@@ -32,6 +35,8 @@ export const LEGACY_NOTE_COLLECTION = "xyz.2877686.obsidian-pds-sync.note";
 export const DEFAULT_SETTINGS: PdsSyncSettings = {
   oauthDid: "",
   identifier: "",
+  serverAddress: "",
+  server: null,
   installId: "",
   vaultSpace: "",
   vaultCodec: "",

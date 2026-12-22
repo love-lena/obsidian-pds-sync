@@ -5,11 +5,13 @@ import {
   Platform,
   Plugin,
   type ObsidianProtocolData,
+  requestUrl,
   type SettingDefinitionItem,
   TFolder,
 } from "obsidian";
 import { AtpClient, SessionExpiredError, type SessionState, type SpaceRef } from "./atproto/client";
 import { scopeFor } from "./atproto/scopes";
+import { discoverServer, serverAddress } from "./atproto/server";
 import { AutoSync, type SyncOutcome } from "./autoSync";
 import {
   createSyncEngine,
@@ -24,6 +26,7 @@ import { LegacyUpgrade } from "./migration/upgrade";
 import { SpaceRemote, SpacesUnsupportedError, spaceOwner, vaultIdOf } from "./remote/space";
 import { vaultKeySecretId, writeSecret } from "./secrets";
 import { DEFAULT_SETTINGS, type PdsSyncSettings } from "./settings";
+import { confirmServer } from "./ui/connectServer";
 import { type EncryptionAction, openEncryption } from "./ui/encryption";
 import { Publishing } from "./ui/publishing";
 import { RemoteVaultModal, type VaultConnection } from "./ui/remoteVault";
@@ -47,6 +50,8 @@ interface VaultSync {
   index: IndexedDbIndexStore;
   ports: SyncPorts;
 }
+
+const fetchJson = async (url: string) => (await requestUrl(url)).json as unknown;
 
 export type SyncStep = (ports: SyncPorts) => Promise<void>;
 export type SettingsSection = () => SettingDefinitionItem[];
@@ -77,7 +82,8 @@ export default class PdsSyncPlugin extends Plugin {
     await this.loadSettings();
     await this.ensureInstallId();
     this.status.lastSynced = this.savedLastSynced();
-    this.client = new AtpClient(this.storageName());
+    this.client = new AtpClient(this.storageName(), fetchJson);
+    this.client.useServer(this.settings.server);
     this.register(this.client.onStateChange((state) => this.onSessionChange(state)));
     this.register(
       this.client.onRateLimit((until) => this.updateStatus({ rateLimitedUntil: until })),
@@ -94,9 +100,10 @@ export default class PdsSyncPlugin extends Plugin {
     });
     this.addChild(new LegacyUpgrade(this));
 
-    this.registerObsidianProtocolHandler(
-      PROTOCOL_ACTION,
-      (params) => void this.handleOAuthCallback(params),
+    this.registerObsidianProtocolHandler(PROTOCOL_ACTION, (params) =>
+      typeof params.server === "string"
+        ? this.offerServer(params.server)
+        : void this.handleOAuthCallback(params),
     );
 
     this.vault = new ObsidianVault(this.app, () => this.settings.syncRules);
@@ -411,12 +418,12 @@ export default class PdsSyncPlugin extends Plugin {
   async connect(): Promise<void> {
     const request = this.signInRequest();
     if (!request) {
-      new Notice("Enter your handle in Settings → PDS Sync first.");
+      new Notice("Enter your handle or server address in Settings → PDS Sync first.");
       return;
     }
     let url: string;
     try {
-      url = (await this.client.authorize(request.identifier, request.scope)).toString();
+      url = (await this.authorize(request.identifier, request.scope)).toString();
     } catch (err) {
       new Notice(`Sign-in failed: ${errorMessage(err)}`);
       return;
@@ -430,7 +437,9 @@ export default class PdsSyncPlugin extends Plugin {
     extraScopes: string[] = [],
     identifier = this.settings.identifier,
   ): SignInRequest | null {
+    const server = serverAddress(this.settings.serverAddress);
     const id =
+      server ||
       identifier.trim().replace(/^@/, "") ||
       this.client.handle ||
       this.client.did ||
@@ -440,7 +449,39 @@ export default class PdsSyncPlugin extends Plugin {
   }
 
   signInLink(request: () => SignInRequest | null): SignInLink {
-    return new SignInLink(this.client, request);
+    return new SignInLink(this, request);
+  }
+
+  /** The page to sign in on. A server of its own says each time how it wants that done. */
+  async authorize(identifier: string, scope: string): Promise<URL> {
+    const server = /^https?:/.test(identifier) ? await discoverServer(identifier, fetchJson) : null;
+    if (JSON.stringify(server) !== JSON.stringify(this.settings.server)) {
+      this.settings.server = server;
+      await this.saveSettings();
+      this.client.useServer(server);
+    }
+    return this.client.authorize(identifier, scope);
+  }
+
+  private offerServer(typed: string): void {
+    const address = serverAddress(typed);
+    if (!address) {
+      new Notice("That link names no server PDS Sync can use.");
+      return;
+    }
+    if (this.client.isLoggedIn && this.settings.server?.address === address) {
+      if (this.connectedSpace)
+        new Notice(`This vault already syncs with ${new URL(address).host}.`);
+      else this.openRemoteVault();
+      return;
+    }
+    confirmServer(this.app, address, async () => {
+      if (this.client.state !== "signedOut") await this.signOut();
+      this.settings.serverAddress = address;
+      await this.saveSettings();
+      this.settingTab?.update();
+      await this.connect();
+    });
   }
 
   async signOut(): Promise<void> {

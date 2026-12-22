@@ -1,11 +1,15 @@
 import { isActorIdentifier } from "@atcute/lexicons/syntax";
 import { type App, Modal, Notice, Platform, Setting } from "obsidian";
-import type { AtpClient } from "../atproto/client";
 import { errorMessage } from "../util/errors";
 
 export interface SignInRequest {
+  /** A handle or DID, or the address of a server of its own. */
   identifier: string;
   scope: string;
+}
+
+export interface Authorizer {
+  authorize(identifier: string, scope: string): Promise<URL>;
 }
 
 // Authorization servers drop a pushed request after 5 minutes (the reference PDS's PAR_EXPIRES_IN), and the URL carries no expiry of its own.
@@ -32,13 +36,13 @@ export class SignInLink {
   private timer = 0;
 
   constructor(
-    private readonly client: AtpClient,
+    private readonly client: Authorizer,
     private readonly request: () => SignInRequest | null,
   ) {}
 
   prefetch(): void {
     const request = this.request();
-    const key = request && isActorIdentifier(request.identifier) ? keyOf(request) : "";
+    const key = request && complete(request.identifier) ? keyOf(request) : "";
     if (key === this.key && (this.fetching || this.usable)) return;
     this.reset();
     this.key = key;
@@ -47,7 +51,7 @@ export class SignInLink {
 
   async open(win: Window, tapped = true): Promise<boolean> {
     const request = this.request();
-    if (!request) throw new Error("Enter your handle first.");
+    if (!request) throw new Error("Enter your handle or server address first.");
     const ready = keyOf(request) === this.key && this.usable ? this.url : null;
     this.reset();
     if (ready && tapped) {
@@ -136,6 +140,10 @@ export class SignInLink {
   private async authorize({ identifier, scope }: SignInRequest): Promise<string> {
     return (await this.client.authorize(identifier, scope)).toString();
   }
+}
+
+function complete(identifier: string): boolean {
+  return /^https?:/.test(identifier) || isActorIdentifier(identifier);
 }
 
 function keyOf({ identifier, scope }: SignInRequest): string {

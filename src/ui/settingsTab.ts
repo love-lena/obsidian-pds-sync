@@ -17,6 +17,7 @@ import { issueCount, type StatusState, statusText } from "./status";
 import type { SignInLink } from "./signIn";
 import { SyncIssuesPage } from "./syncIssues";
 import { excludedBy, type SyncMode } from "../vault/rules";
+import { serverAddress } from "../atproto/server";
 
 const RULE_KEYS = new Set(["syncRules.mode"]);
 const TIMING_KEYS = new Set(["autoSync", "syncIntervalMinutes"]);
@@ -107,7 +108,7 @@ export class PdsSyncSettingTab extends PluginSettingTab {
     if (RULE_KEYS.has(key)) await this.plugin.rulesChanged();
     else await this.plugin.saveSettings();
     if (TIMING_KEYS.has(key)) this.plugin.applyAutoSyncTiming();
-    if (key === "identifier") this.handleChanged();
+    if (key === "identifier" || key === "serverAddress") this.handleChanged();
     this.refreshDomState();
   }
 
@@ -153,8 +154,20 @@ export class PdsSyncSettingTab extends PluginSettingTab {
       {
         name: "Handle",
         desc: "Your Bluesky or other Atmosphere handle.",
-        visible: () => !this.signIn.pending,
+        visible: () => !this.signIn.pending && !this.plugin.settings.serverAddress,
         control: { type: "text", key: "identifier", placeholder: "alice.bsky.social" },
+      },
+      {
+        name: "Server address",
+        desc: "Only for a server of its own, such as your organization's. Leave empty otherwise.",
+        visible: () => !this.signIn.pending,
+        control: {
+          type: "text",
+          key: "serverAddress",
+          placeholder: "https://notes.example.com",
+          validate: (typed) =>
+            !typed.trim() || serverAddress(typed) ? undefined : "Enter an https:// address.",
+        },
       },
       account,
     ];

@@ -25,6 +25,7 @@ import {
   TokenRefreshError,
 } from "@atcute/oauth-browser-client";
 import { CLIENT_ID, REDIRECT_URI } from "./scopes";
+import { type FetchJson, type OwnServer, OwnServerResolver } from "./server";
 
 export type SpaceRef = `at:space/${string}`;
 
@@ -111,6 +112,7 @@ const DOH_URL = "https://cloudflare-dns.com/dns-query";
 
 export class AtpClient {
   private agent: OAuthUserAgent | null = null;
+  private server: OwnServer | null = null;
   private rpc: Raw | null = null;
   #did: string | null = null;
   #handle: string | null = null;
@@ -119,8 +121,26 @@ export class AtpClient {
   #rateLimitedUntil: Date | null = null;
   private readonly rateLimitListeners = new Set<(until: Date | null) => void>();
 
-  constructor(storageName: string | null) {
+  constructor(
+    private readonly storageName: string | null,
+    private readonly fetchJson: FetchJson = () => Promise.reject(new Error("No network.")),
+  ) {
+    this.useServer(null);
+  }
+
+  /** Signs in at a server of its own from here on, or on the public network with null. */
+  useServer(server: OwnServer | null): void {
+    const { storageName } = this;
+    this.server = server;
     if (storageName === null) return;
+    if (server) {
+      configureOAuth({
+        storageName,
+        metadata: { client_id: server.clientId, redirect_uri: server.redirectUri },
+        identityResolver: new OwnServerResolver(server.pds, this.fetchJson),
+      });
+      return;
+    }
     configureOAuth({
       storageName,
       metadata: { client_id: CLIENT_ID, redirect_uri: REDIRECT_URI },
@@ -213,7 +233,9 @@ export class AtpClient {
 
   async authorize(identifier: string, scope: string): Promise<URL> {
     return createAuthorizationUrl({
-      target: { type: "account", identifier: identifier as ActorIdentifier },
+      target: this.server
+        ? { type: "pds", serviceUrl: this.server.pds }
+        : { type: "account", identifier: identifier as ActorIdentifier },
       scope,
     });
   }
