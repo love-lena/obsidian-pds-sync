@@ -27,6 +27,7 @@ import { vaultKeySecretId, writeSecret } from "./secrets";
 import { DEFAULT_SETTINGS, type PdsSyncSettings } from "./settings";
 import { confirmServer } from "./ui/connectServer";
 import { type EncryptionAction, openEncryption } from "./ui/encryption";
+import { Publishing } from "./ui/publishing";
 import { RemoteVaultModal, type VaultConnection } from "./ui/remoteVault";
 import { PdsSyncSettingTab } from "./ui/settingsTab";
 import { openSignIn, SignInLink, SignInModal, type SignInRequest } from "./ui/signIn";
@@ -134,6 +135,7 @@ export default class PdsSyncPlugin extends Plugin {
       unlock: () => this.openRemoteVault(),
       open: (path) => void this.app.workspace.openLinkText(path, "", false),
     });
+    this.addChild(new Publishing(this, this.vault));
     this.setStatus(this.restingStatus());
     this.autoSync = new AutoSync(
       (reason) => this.runSync(reason, true),
@@ -436,7 +438,7 @@ export default class PdsSyncPlugin extends Plugin {
       await this.saveSettings();
       this.client.useServer(server);
     }
-    return this.client.authorize(scopeFor(server.types));
+    return this.client.authorize(scopeFor(server));
   }
 
   private offerServer(typed: string): void {

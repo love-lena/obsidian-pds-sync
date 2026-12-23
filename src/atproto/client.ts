@@ -15,7 +15,13 @@ import {
   OAuthUserAgent,
   TokenRefreshError,
 } from "@atcute/oauth-browser-client";
-import { type FetchJson, type OwnServer, OwnServerResolver, type VaultTypes } from "./server";
+import {
+  type FetchJson,
+  type OwnServer,
+  OwnServerResolver,
+  type PageType,
+  type VaultTypes,
+} from "./server";
 
 export type SpaceRef = `at:space/${string}`;
 
@@ -131,6 +137,11 @@ export class AtpClient {
   get types(): VaultTypes {
     if (!this.server) throw new Error("Enter your server's address first.");
     return this.server.types;
+  }
+
+  /** Where published notes go, if the server has a place for them. */
+  get page(): PageType | null {
+    return this.server?.page ?? null;
   }
 
   get did(): string | null {

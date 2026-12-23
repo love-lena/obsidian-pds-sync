@@ -12,7 +12,8 @@ A fork of [PDS Sync](https://github.com/Moshyfawn/obsidian-pds-sync) by [moshyfa
 - A vault that isn't encrypted is kept as readable records: a note's path and its text, in record types the server names. End-to-end encryption is off unless you turn it on.
 - A vault is a space with a list of members, empty at first, so that it can be shared later.
 - Attachments are recorded with the media type the server finds them to have.
-- Publishing notes, and the upgrade from version 1, are left out.
+- Publishing a note puts a copy of it, as it is then, where everyone on your server can read it. The original publishes blog posts to the public network, and keeps them in step with the note.
+- The upgrade from version 1 is left out.
 - It has its own plugin id, so it can be installed beside the original.
 
 ## Getting started
@@ -24,6 +25,14 @@ A fork of [PDS Sync](https://github.com/Moshyfawn/obsidian-pds-sync) by [moshyfa
 It needs Obsidian 1.13.4 or later.
 
 > **If you turn encryption on, keep your recovery key.** Without it or your encryption password, nobody can decrypt your vault.
+
+## Publishing a note
+
+Where the server has a place for published notes, a note's menu has **Publish**. It puts a copy of that one note, with the pictures in it, where everyone on the server can read it, and copies a link to it. The rest of the vault stays as private as it was, and the page says nothing of the note's folder.
+
+- A page changes only when you publish the note again. The status bar says when the note has changed since.
+- **Unpublish** takes the page down. Someone may have kept what they read.
+- Deleting or excluding a note doesn't take its page down. You're told when you delete one that is published.
 
 ## What the server provides
 
@@ -39,6 +48,10 @@ It needs Obsidian 1.13.4 or later.
     "space": "com.example.notes.vault",
     "file": "com.example.notes.file",
     "about": "com.example.notes.about"
+  },
+  "page": {
+    "type": "com.example.notes.page",
+    "link": "https://notes.example.com/pages/{did}/{rkey}"
   }
 }
 ```
@@ -47,6 +60,7 @@ It needs Obsidian 1.13.4 or later.
 - `client_id` is the OAuth client document. It allows the scopes that `src/atproto/scopes.ts` asks for.
 - `redirect_uri` is on the same address. Its page passes the answer in the URL's fragment to `obsidian://pds-sync-own-server?…`.
 - `vault` names the space type for a vault, the record type for each file, and the record type for the vault's name and settings. `src/remote/record.ts` describes a file's record.
+- `page` is optional: the record type for a published note, and the address on the same server that shows one. The records are in their owner's public repo. `src/remote/pages.ts` describes one.
 
 A link to `obsidian://pds-sync-own-server?server=<address>` opens the plugin with that address filled in. Nothing is saved until the person agrees to it.
 
@@ -54,6 +68,7 @@ A link to `obsidian://pds-sync-own-server?server=<address>` opens the plugin wit
 
 - **Network.** The plugin talks only to the server whose address you entered and the PDS that server names. No analytics.
 - **Encryption off.** The people who run your server can read the vault.
+- **Published notes.** Everyone on the server can read a note you publish, whether or not the vault is encrypted.
 - **Sign-in.** Your session is kept in Obsidian's own storage on each device, where other plugins you've turned on could read it.
 - **Config stays local.** `.obsidian/` never syncs.
 

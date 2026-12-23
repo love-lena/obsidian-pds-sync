@@ -14,6 +14,8 @@ export interface OwnServer {
   clientId: string;
   redirectUri: string;
   types: VaultTypes;
+  /** Where a note goes that its owner publishes. A server that has no such place leaves it out. */
+  page?: PageType;
 }
 
 /** What the server calls a vault and the records in it: names of its own, so that it can show them. */
@@ -24,6 +26,14 @@ export interface VaultTypes {
   file: string;
   /** The collection with the vault's own name and settings. */
   about: string;
+}
+
+/** A published note: a record in its owner's public repo, which everyone on the server can read. */
+export interface PageType {
+  /** The collection with a record for each published note. */
+  type: string;
+  /** The address that shows one, with `{did}` and `{rkey}` where its owner and its key go. */
+  link: string;
 }
 
 export const CONNECT_PATH = "/.well-known/obsidian-pds-sync";
@@ -60,7 +70,8 @@ export async function discoverServer(address: string, fetchJson: FetchJson): Pro
   if (new URL(redirectUri).origin !== address)
     throw new Error(`${host} sends sign-ins to another address.`);
   const name = typeof said.name === "string" && said.name.trim() ? said.name.trim() : host;
-  return { address, name, pds, clientId, redirectUri, types };
+  const page = pageType(said.page, address);
+  return { address, name, pds, clientId, redirectUri, types, ...(page && { page }) };
 }
 
 /** Asks the server itself who an account is: it is the only one that keeps its accounts. */
@@ -93,6 +104,14 @@ function vaultTypes(value: unknown): VaultTypes | null {
   return isNsid(space) && isNsid(file) && isNsid(about) && file !== about
     ? { space, file, about }
     : null;
+}
+
+function pageType(value: unknown, address: string): PageType | null {
+  const { type, link: shown } = (value ?? {}) as Record<string, unknown>;
+  if (!isNsid(type) || typeof shown !== "string") return null;
+  const usable =
+    shown.startsWith(`${address}/`) && ["{did}", "{rkey}"].every((part) => shown.includes(part));
+  return usable ? { type, link: shown } : null;
 }
 
 function link(value: unknown): string | null {

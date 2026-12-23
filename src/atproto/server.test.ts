@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { scopeFor } from "./scopes";
 import { CONNECT_PATH, discoverServer, OwnServerResolver, serverAddress } from "./server";
 
 const HOME = "https://notes.example.com";
@@ -61,6 +62,22 @@ describe("a server of its own", () => {
       { ...said.vault, space: "com.example.notes.vault?authority=*" },
     ])
       expect(discoverServer(HOME, answers({ ...said, vault }))).rejects.toThrow("doesn't sync");
+  });
+
+  test("may have a place for published notes, on its own address", async () => {
+    const page = { type: "com.example.notes.page", link: `${HOME}/#page/{did}/{rkey}` };
+    const server = await discoverServer(HOME, answers({ ...said, page }));
+    expect(server.page).toEqual(page);
+    expect(scopeFor(server).split(" ")).toContain("repo:com.example.notes.page");
+    for (const wrong of [
+      { ...page, type: "*" },
+      { ...page, link: "https://evil.example/{did}/{rkey}" },
+      { ...page, link: `${HOME}/{did}` },
+    ]) {
+      const without = await discoverServer(HOME, answers({ ...said, page: wrong }));
+      expect(without.page).toBeUndefined();
+      expect(scopeFor(without)).not.toContain("repo:");
+    }
   });
 
   test("is asked who an account is, and believed only about that account", async () => {
