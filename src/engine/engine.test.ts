@@ -45,12 +45,23 @@ class CountingRemote extends MemoryRemote {
 class CrashingRemote extends MemoryRemote {
   crash: "before put" | "after put" | null = null;
 
-  override async put(rkey: string, payload: Payload) {
+  override async put(rkey: string, payload: Payload, over?: string) {
     const crash = this.crash;
     this.crash = null;
     if (crash === "before put") throw new Error("crashed before the put");
-    await super.put(rkey, payload);
+    await super.put(rkey, payload, over);
     if (crash === "after put") throw new Error("crashed after the put");
+  }
+}
+
+class RacedRemote extends MemoryRemote {
+  beforeNextPut: (() => Promise<void>) | null = null;
+
+  override async put(rkey: string, payload: Payload, over?: string) {
+    const first = this.beforeNextPut;
+    this.beforeNextPut = null;
+    await first?.();
+    await super.put(rkey, payload, over);
   }
 }
 
@@ -84,6 +95,35 @@ describe.each(codecs)("%s codec", (_name, codec) => {
       expect(await contents(device, "plan.md")).toBe(merged);
     }
     expect((await remote.listAll()).records).toHaveLength(1);
+  });
+
+  test("a save that another program gets in before is made again from that one", async () => {
+    // Nobody comes back for what this overwrites: the other program keeps no copy.
+    const remote = new RacedRemote();
+    const a = newDevice(remote, "A");
+    const b = newDevice(remote, "B");
+    await a.vault.write("plan.md", text("# Plan\n\nIntro.\n\nOutro.\n"));
+    await a.engine.run("manual");
+    await b.engine.run("manual");
+
+    await a.vault.write("plan.md", text("# Plan\n\nIntro by A.\n\nOutro.\n"));
+    await b.vault.write("plan.md", text("# Plan\n\nIntro.\n\nOutro by B.\n"));
+    remote.beforeNextPut = () => a.engine.run("manual");
+    await b.engine.run("manual");
+    const merged = "# Plan\n\nIntro by A.\n\nOutro by B.\n";
+    expect(await contents(b, "plan.md")).toBe(merged);
+    const fresh = newDevice(remote, "C");
+    await fresh.engine.run("manual");
+    expect(await contents(fresh, "plan.md")).toBe(merged);
+    expect(await paths(fresh)).toEqual(["plan.md"]);
+
+    // Deleted here while it was edited there: the edit stays.
+    await a.engine.run("manual");
+    await a.vault.write("plan.md", text("Kept.\n"));
+    await b.vault.trashFile("plan.md");
+    remote.beforeNextPut = () => a.engine.run("manual");
+    await b.engine.run("manual");
+    expect(await contents(b, "plan.md")).toBe("Kept.\n");
   });
 
   test("a device's own writes never produce a conflict copy", async () => {

@@ -7,7 +7,7 @@ import {
   isTombstone,
 } from "../codec/codec";
 import type { Base, IndexEntry, IndexStore } from "../indexStore/indexStore";
-import type { Payload, Remote, RemoteOp } from "../remote/remote";
+import { MovedOn, type Payload, type Remote, type RemoteOp } from "../remote/remote";
 import { sha256Hex } from "../util/hash";
 import { type Vault, type VaultFile, VanishedFile } from "../vault/vault";
 import { availablePath, conflictCopyPath, mergeLines } from "./merge";
@@ -64,10 +64,20 @@ export function createSyncEngine(ports: SyncPorts, options: SyncOptions): SyncEn
           emit({ state: "syncing", reason, done, total });
         progress(0, 0);
         try {
-          emit({
-            state: "idle",
-            ...(await syncOnce(ports, options, renames, hashes, reason, progress)),
-          });
+          // A save that somebody else's got in before is made again from theirs.
+          for (let pass = 1; ; pass++) {
+            const { movedOn, ...status } = await syncOnce(
+              ports,
+              options,
+              renames,
+              hashes,
+              reason,
+              progress,
+            );
+            if (movedOn && pass < PASSES && !disposed) continue;
+            emit({ state: "idle", ...status });
+            break;
+          }
         } catch (error) {
           emit({ state: "error", reason, error });
           throw error;
@@ -89,6 +99,8 @@ export function createSyncEngine(ports: SyncPorts, options: SyncOptions): SyncEn
     },
   };
 }
+
+const PASSES = 5;
 
 type Version = Base & { data?: Uint8Array };
 type Loaded = Base & { data: Uint8Array };
@@ -116,6 +128,7 @@ interface Run extends SyncPorts {
   blind: boolean;
   unreconciled: Map<string, IndexEntry>;
   vanished: boolean;
+  movedOn: boolean;
 }
 
 type PutOp = Extract<RemoteOp, { type: "put" }>;
@@ -201,6 +214,7 @@ async function syncOnce(
     blind,
     unreconciled: new Map(entries.filter((e) => !unreadable.has(e.rkey)).map((e) => [e.rkey, e])),
     vanished: false,
+    movedOn: false,
   };
 
   for (const entry of entries) {
@@ -216,7 +230,7 @@ async function syncOnce(
       (i) => i.state.path,
       (i) => contentSize(i.state),
     )) {
-      await unlessVanished(run, () => pullNew(run, item, unbound));
+      await unlessChanged(run, () => pullNew(run, item, unbound));
       run.advance();
     }
     const indexedLocal = new Set(indexedPaths.values());
@@ -227,7 +241,7 @@ async function syncOnce(
       (f) => f.size,
     )) {
       if (indexedLocal.has(file.path)) continue;
-      await unlessVanished(run, () => pushNew(run, file.path));
+      await unlessChanged(run, () => pushNew(run, file.path));
       if (outgoing.has(file.path)) run.advance();
     }
   }
@@ -235,23 +249,26 @@ async function syncOnce(
   const otherMode = listed ? await reencode(run, changes) : null;
   await run.index.setCursor({
     rev,
-    listedAt: run.vanished ? 0 : listedAt,
+    listedAt: run.vanished || run.movedOn ? 0 : listedAt,
     ...(unreadable.size > 0 && { unreadable: [...unreadable.keys()] }),
   });
   return {
     tooLarge: run.tooLarge,
     unreadable: [...unreadable].map(([rkey, path]) => ({ rkey, path })),
     otherMode,
+    movedOn: run.movedOn,
   };
 }
 
-async function unlessVanished(run: Run, task: () => Promise<void>): Promise<boolean> {
+/** False if the file changed under the task, here or in the remote vault: the next sync sees to it. */
+async function unlessChanged(run: Run, task: () => Promise<void>): Promise<boolean> {
   try {
     await task();
     return true;
   } catch (err) {
-    if (!(err instanceof VanishedFile)) throw err;
-    run.vanished = true;
+    if (err instanceof VanishedFile) run.vanished = true;
+    else if (err instanceof MovedOn) run.movedOn = true;
+    else throw err;
     return false;
   }
 }
@@ -339,7 +356,7 @@ function samePayload(a: RemoteOp, b: RemoteOp | undefined): boolean {
 async function reconcileOnce(run: Run, entry: IndexEntry) {
   if (!run.unreconciled.delete(entry.rkey)) return;
   try {
-    await unlessVanished(run, () => reconcile(run, entry, run.changes.get(entry.rkey) ?? []));
+    await unlessChanged(run, () => reconcile(run, entry, run.changes.get(entry.rkey) ?? []));
   } catch (err) {
     if (!(err instanceof UnreadableRecord)) throw err;
     run.unreadable.set(entry.rkey, entry.path);
@@ -419,7 +436,11 @@ async function putTombstone(run: Run, entry: IndexEntry) {
   if (!entry.base) return run.index.delete(entry.rkey);
   const [parent, ...ancestors] = await lineageAfter(entry.base);
   const tombstone: Tombstone = { deleted: run.now().getTime(), parent, ancestors };
-  await run.remote.put(entry.rkey, await run.codec.encode(entry.rkey, tombstone));
+  await run.remote.put(
+    entry.rkey,
+    await run.codec.encode(entry.rkey, tombstone),
+    await replaced(run, entry.rkey, entry.base),
+  );
 }
 
 async function informed(
@@ -508,10 +529,29 @@ async function write(
   const next = await loaded(run, rkey, version);
   const payload = await encodeFile(run, rkey, next.path, lineage, next.data);
   if (!payload) return;
-  await run.remote.put(rkey, payload);
+  try {
+    await run.remote.put(rkey, payload, await replaced(run, rkey, basedOn));
+  } catch (err) {
+    // The file here has what `basedOn` said already, so that is where the next sync starts from.
+    if (err instanceof MovedOn && basedOn) {
+      const { hash, data } = basedOn;
+      const contents = data && fileKind(basedOn.path) === "markdown" ? [{ hash, data }] : [];
+      await run.index.put({ rkey, path: next.path, base: stored(basedOn) }, contents);
+    }
+    throw err;
+  }
   const { path, hash, data } = next;
   const record = await recordHash(payload);
   await settle(run, rkey, { path, hash, data, record, lineage }, basedOn);
+}
+
+/**
+ * The record that a write here replaces. The one this sync was shown comes before the Base's: two
+ * devices that made the same file of a merge wrote it with different ancestors, and either is a Base.
+ */
+async function replaced(run: Run, rkey: string, base: Base | null): Promise<string | undefined> {
+  const op = run.changes.get(rkey)?.at(-1);
+  return op?.type === "put" ? recordHash(op.payload) : base?.record;
 }
 
 async function pull(run: Run, rkey: string, local: Version | null, theirs: Version) {
@@ -622,7 +662,7 @@ async function reencode(run: Run, changes: Map<string, RemoteOp[]>): Promise<num
     const op = changes.get(rkey)?.at(-1);
     if (op?.type !== "put" || !base || excluded || path !== base.path || !left.has(rkey)) continue;
     if (base.record && base.record !== (await recordHash(op.payload))) continue;
-    if (await unlessVanished(run, () => reassert(run, rkey, base))) left.delete(rkey);
+    if (await unlessChanged(run, () => reassert(run, rkey, base))) left.delete(rkey);
   }
   return left.size;
 }
@@ -640,7 +680,9 @@ async function tidyTombstone(run: Run, op: PutOp): Promise<boolean> {
   if (!isTombstone(state)) return false;
   if (run.now().getTime() - state.deleted >= TOMBSTONE_GRACE) await run.remote.delete(op.rkey);
   else if (!run.codec.owns(op.payload))
-    await run.remote.put(op.rkey, await run.codec.encode(op.rkey, state));
+    await unlessChanged(run, async () =>
+      run.remote.put(op.rkey, await run.codec.encode(op.rkey, state), await recordHash(op.payload)),
+    );
   return true;
 }
 

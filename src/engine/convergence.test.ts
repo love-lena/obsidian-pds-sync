@@ -35,8 +35,8 @@ class Link implements Remote {
     private readonly wake: () => void,
   ) {}
 
-  put(rkey: string, payload: Payload) {
-    return this.call("put", () => this.remote.put(rkey, payload));
+  put(rkey: string, payload: Payload, over?: string) {
+    return this.call("put", () => this.remote.put(rkey, payload, over));
   }
   delete(rkey: string) {
     return this.call("delete", () => this.remote.delete(rkey));

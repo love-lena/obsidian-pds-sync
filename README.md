@@ -13,6 +13,7 @@ A fork of [PDS Sync](https://github.com/Moshyfawn/obsidian-pds-sync) by [moshyfa
 - A vault is a space with a list of members, empty at first, so that it can be shared later.
 - Attachments are recorded with the media type the server finds them to have.
 - Publishing a note puts a copy of it, as it is then, where everyone on your server can read it. The original publishes blog posts to the public network, and keeps them in step with the note.
+- A save names the version it was made from. Where the server checks that (`swapRecord` on a space's writes), a save that another program got in before is refused and made again from the newer version, so neither overwrites the other. Where it doesn't, it is as in the original: the next sync finds the overwritten version and merges it.
 - The upgrade from version 1 is left out.
 - It has its own plugin id, so it can be installed beside the original.
 

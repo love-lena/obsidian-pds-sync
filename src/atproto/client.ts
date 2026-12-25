@@ -83,9 +83,8 @@ export class SessionExpiredError extends Error {
   }
 }
 
-type Swap =
-  | { space?: undefined; swapRecord?: string | null }
-  | { space: SpaceRef; swapRecord?: undefined };
+/** `swapRecord`: the CID the record must have to be replaced, or null for no record there. */
+type Swap = { space?: SpaceRef; swapRecord?: string | null };
 
 type Listing = { limit?: number; cursor?: string } & (
   | { space?: undefined; collection: string }

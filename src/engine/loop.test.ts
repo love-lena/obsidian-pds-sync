@@ -102,10 +102,10 @@ class InterruptedRemote extends MemoryRemote {
   blobReads = 0;
   crashBeforePut = 0;
 
-  override async put(rkey: string, payload: Payload) {
+  override async put(rkey: string, payload: Payload, over?: string) {
     if (--this.crashBeforePut === 0) throw new Error("app closed");
     this.puts.push(rkey);
-    await super.put(rkey, payload);
+    await super.put(rkey, payload, over);
   }
 
   override async getBlob(ref: BlobRef) {

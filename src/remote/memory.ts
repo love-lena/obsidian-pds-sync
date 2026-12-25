@@ -1,4 +1,13 @@
-import type { BlobRef, Payload, Remote, RemoteChanges, RemoteListing, RemoteOp } from "./remote";
+import { sha256Hex } from "../util/hash";
+import {
+  type BlobRef,
+  MovedOn,
+  type Payload,
+  type Remote,
+  type RemoteChanges,
+  type RemoteListing,
+  type RemoteOp,
+} from "./remote";
 
 const revOf = (n: number) => n.toString().padStart(13, "0");
 
@@ -18,7 +27,10 @@ export class MemoryRemote implements Remote {
     this.maxBlobSize = blobLimit;
   }
 
-  async put(rkey: string, payload: Payload): Promise<void> {
+  async put(rkey: string, payload: Payload, over?: string): Promise<void> {
+    const held = this.records.get(rkey);
+    if (over !== undefined && held && (await sha256Hex(held.bytes)) !== over)
+      throw new MovedOn(rkey);
     this.records.set(rkey, copy(payload));
     this.log.push({ type: "put", rkey, payload: copy(payload) });
   }

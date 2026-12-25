@@ -1,7 +1,16 @@
 import { type AtpClient, type RepoOp, type SpaceRef, XrpcError } from "../atproto/client";
+import { sha256Hex } from "../util/hash";
 import { tidTime } from "../util/tid";
 import { BLOB_MIME, blobTypes, toPayload, toRecord } from "./record";
-import type { BlobRef, Payload, Remote, RemoteChanges, RemoteListing, RemoteOp } from "./remote";
+import {
+  type BlobRef,
+  MovedOn,
+  type Payload,
+  type Remote,
+  type RemoteChanges,
+  type RemoteListing,
+  type RemoteOp,
+} from "./remote";
 
 const PAGE = 1000;
 const FALLBACK_BLOB_LIMIT = 5 * 1024 * 1024;
@@ -18,22 +27,32 @@ export class SpaceRemote implements Remote {
   private limit: Promise<number> | null = null;
   /** What the store says each blob is, from its uploads and from the records read. */
   private readonly types = new Map<string, string>();
+  /** The CID each record had when it was last read or written here, null for one that was gone. */
+  private readonly cids = new Map<string, string | null>();
 
   constructor(
     private readonly client: AtpClient,
     private readonly space: SpaceRef,
   ) {}
 
-  put(rkey: string, payload: Payload): Promise<void> {
+  put(rkey: string, payload: Payload, over?: string): Promise<void> {
     return supported(async () => {
       // A file that was only renamed keeps its blob, and since a restart nobody has read its record.
       if (payload.blobs.some(({ cid }) => !this.types.has(cid))) await this.readTypes(rkey);
-      await this.client.putRecord({
-        space: this.space,
-        collection: this.client.types.file,
-        rkey,
-        record: toRecord(this.client.types.file, payload, this.types),
-      });
+      const swapRecord = over === undefined ? undefined : await this.cidOver(rkey, over);
+      try {
+        const { cid } = await this.client.putRecord({
+          space: this.space,
+          collection: this.client.types.file,
+          rkey,
+          record: toRecord(this.client.types.file, payload, this.types),
+          swapRecord,
+        });
+        this.cids.set(rkey, cid);
+      } catch (err) {
+        this.cids.delete(rkey);
+        throw isXrpc(err, "InvalidSwap") ? new MovedOn(rkey) : err;
+      }
     });
   }
 
@@ -44,6 +63,7 @@ export class SpaceRemote implements Remote {
         collection: this.client.types.file,
         rkey,
       });
+      this.cids.set(rkey, null);
     });
   }
 
@@ -86,6 +106,7 @@ export class SpaceRemote implements Remote {
     return supported(async () => {
       const rev = await this.latestRev();
       const records = [];
+      this.cids.clear();
       let cursor: string | undefined;
       do {
         const page = await this.client.listRecords({
@@ -94,8 +115,10 @@ export class SpaceRemote implements Remote {
           limit: PAGE,
           cursor,
         });
-        for (const record of page.records)
+        for (const record of page.records) {
+          this.cids.set(record.rkey, record.cid);
           records.push({ rkey: record.rkey, payload: this.payloadOf(record.value) });
+        }
         cursor = page.cursor;
       } while (cursor);
       return { rev, records };
@@ -131,6 +154,20 @@ export class SpaceRemote implements Remote {
     return toPayload(value);
   }
 
+  /** The CID of the version that `over` names. After a restart that takes a read. */
+  private async cidOver(rkey: string, over: string): Promise<string | null> {
+    const known = this.cids.get(rkey);
+    if (known !== undefined) return known;
+    const found = await this.client.getRecord({
+      space: this.space,
+      collection: this.client.types.file,
+      rkey,
+    });
+    if (!found) return null;
+    if ((await sha256Hex(this.payloadOf(found.value).bytes)) !== over) throw new MovedOn(rkey);
+    return found.cid;
+  }
+
   private async readTypes(rkey: string): Promise<void> {
     const found = await this.client.getRecord({
       space: this.space,
@@ -150,18 +187,17 @@ export class SpaceRemote implements Remote {
   }
 
   private async toOp(op: RepoOp): Promise<RemoteOp> {
-    if (op.cid === null) return { type: "delete", rkey: op.rkey };
-    const value =
-      op.value ??
-      (
-        await this.client.getRecord({
-          space: this.space,
-          collection: this.client.types.file,
-          rkey: op.rkey,
-        })
-      )?.value;
-    if (!value) return { type: "delete", rkey: op.rkey };
-    return { type: "put", rkey: op.rkey, payload: this.payloadOf(value) };
+    const found =
+      op.cid === null || op.value
+        ? op
+        : await this.client.getRecord({
+            space: this.space,
+            collection: this.client.types.file,
+            rkey: op.rkey,
+          });
+    this.cids.set(op.rkey, (found?.value && found.cid) ?? null);
+    if (!found?.value) return { type: "delete", rkey: op.rkey };
+    return { type: "put", rkey: op.rkey, payload: this.payloadOf(found.value) };
   }
 }
 
